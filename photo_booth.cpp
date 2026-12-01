@@ -19,6 +19,7 @@
 namespace {
 
 constexpr char kHistogramWindowName[] = "Photo Booth - Histogram";
+constexpr char kLogPolarWindowName[] = "Photo Booth - Log-Polar";
 
 constexpr double kFpsUpdateIntervalSeconds = 1.0;
 constexpr int kHistogramUpdateInterval = 10;
@@ -43,10 +44,16 @@ enum class SpatialFilterMode {
 
 enum class FrequencyFilterMode { kNone, kLowpass, kHighpass };
 
+// Only one corner detector and one classifier can be on at a time.
+enum class CornerMode { kNone, kHarris, kFast };
+
+enum class ClassifierMode { kNone, kMinimumDistance, kCosine };
+
 struct ProcessingState {
   bool inversion_enabled{false};
   bool histogram_enabled{false};
   bool performance_overlay_enabled{false};
+  bool log_polar_enabled{false};
 
   QuantizationMode quantization_mode{QuantizationMode::kNone};
   int quantization_levels{16};
@@ -71,6 +78,14 @@ struct ProcessingState {
   photo_booth::FrequencyFilterShape frequency_filter_shape{
       photo_booth::FrequencyFilterShape::kGaussian};
   double frequency_cutoff{40.0};
+  
+  // Corner detection.
+  CornerMode corner_mode{CornerMode::kNone};
+  double harris_threshold{0.01};
+  int fast_threshold{20};
+
+  // Color classification.
+  ClassifierMode classifier_mode{ClassifierMode::kNone};
 };
 
 cv::Mat kernelForMode(const ProcessingState& state) {
@@ -199,6 +214,38 @@ cv::Mat processFrame(const cv::Mat& frame,
     processed_frame = photo_booth::swapRedBlueChannels(processed_frame);
   }
 
+  // classify first then draw corners on top so the circles keep their color.
+
+  switch (state.classifier_mode) {
+    case ClassifierMode::kMinimumDistance:
+      processed_frame = photo_booth::classifyPixels(
+          processed_frame, photo_booth::ClassifierType::kMinimumDistance);
+      break;
+
+    case ClassifierMode::kCosine:
+      processed_frame = photo_booth::classifyPixels(
+          processed_frame, photo_booth::ClassifierType::kCosine);
+      break;
+
+    case ClassifierMode::kNone:
+      break;
+  }
+
+  switch (state.corner_mode) {
+    case CornerMode::kHarris:
+      processed_frame =
+          photo_booth::harrisCorners(processed_frame, state.harris_threshold);
+      break;
+
+    case CornerMode::kFast:
+      processed_frame =
+          photo_booth::fastCorners(processed_frame, state.fast_threshold);
+      break;
+
+    case CornerMode::kNone:
+      break;
+  }
+
   return processed_frame;
 }
 
@@ -259,6 +306,10 @@ void resetProcessingState(ProcessingState& state) {
     photo_booth::hidePlot(kHistogramWindowName);
   }
 
+  if (state.log_polar_enabled) {
+    cv::destroyWindow(kLogPolarWindowName);
+  }
+
   //
   // Restore all runtime processing, analysis, and display settings to their
   // initial values. Configuration-controlled baseline operations are unchanged.
@@ -294,6 +345,7 @@ void printControls() {
       << "    s      Shift down 20 pixels       (affine only)\n"
       << "    9      Keystone -0.05             (perspective only)\n"
       << "    0      Keystone +0.05             (perspective only)\n"
+      << "    l      Toggle log-polar view (opens its own window)\n"
       << "\n"
       << "  Spatial filtering\n"
       << "    f      Cycle: off / box / Gaussian / sharpen / edge / emboss /\n"
@@ -305,6 +357,12 @@ void printControls() {
       << "    m      Cycle shape: ideal / Butterworth / Gaussian\n"
       << "    c      Decrease cutoff by 25%\n"
       << "    v      Increase cutoff by 25%\n"
+      << "\n"
+      << "  Corner detection / classification\n"
+      << "    r      Cycle corners: off / Harris / FAST\n"
+      << "    t      Lower corner threshold (more corners)\n"
+      << "    y      Raise corner threshold (fewer corners)\n"
+      << "    x      Cycle classifier: off / minimum distance / cosine\n"
       << "\n"
       << "  Analysis / display\n"
       << "    h      Toggle histogram display\n"
@@ -622,9 +680,77 @@ bool handleKey(const int key, ProcessingState& state) {
       std::cout << "Frequency cutoff: " << state.frequency_cutoff << '\n';
       break;
 
-    //
+    // Corner detection.
+
+    case 'r':
+    case 'R':
+      if (state.corner_mode == CornerMode::kNone) {
+        state.corner_mode = CornerMode::kHarris;
+        std::cout << "Corners: Harris (threshold " << state.harris_threshold << ")\n";
+      } else if (state.corner_mode == CornerMode::kHarris) {
+        state.corner_mode = CornerMode::kFast;
+        std::cout << "Corners: FAST (threshold " << state.fast_threshold << ")\n";
+      } else {
+        state.corner_mode = CornerMode::kNone;
+        std::cout << "Corners: OFF\n";
+      }
+      break;
+
+    case 't':
+    case 'T':
+      
+      // lower threshold = more corners. 
+      // only changes the detector that is on.
+      
+      if (state.corner_mode == CornerMode::kHarris) {
+        if (state.harris_threshold > 0.001) {
+          state.harris_threshold /= 2.0;
+        }
+        std::cout << "Harris threshold: " << state.harris_threshold << '\n';
+      } else if (state.corner_mode == CornerMode::kFast) {
+        if (state.fast_threshold > 5) {
+          state.fast_threshold -= 5;
+        }
+        std::cout << "FAST threshold: " << state.fast_threshold << '\n';
+      }
+      break;
+
+    case 'y':
+    case 'Y':
+      
+      // higher threshold = fewer corners.
+      
+      if (state.corner_mode == CornerMode::kHarris) {
+        if (state.harris_threshold < 0.5) {
+          state.harris_threshold *= 2.0;
+        }
+        std::cout << "Harris threshold: " << state.harris_threshold << '\n';
+      } else if (state.corner_mode == CornerMode::kFast) {
+        if (state.fast_threshold < 100) {
+          state.fast_threshold += 5;
+        }
+        std::cout << "FAST threshold: " << state.fast_threshold << '\n';
+      }
+      break;
+
+    // Color classification.
+  
+    case 'x':
+    case 'X':
+      if (state.classifier_mode == ClassifierMode::kNone) {
+        state.classifier_mode = ClassifierMode::kMinimumDistance;
+        std::cout << "Classifier: minimum distance\n";
+      } else if (state.classifier_mode == ClassifierMode::kMinimumDistance) {
+        state.classifier_mode = ClassifierMode::kCosine;
+        std::cout << "Classifier: cosine\n";
+      } else {
+        state.classifier_mode = ClassifierMode::kNone;
+        std::cout << "Classifier: OFF\n";
+      }
+      break;
+
     // Analysis and display.
-    //
+
     case 'h':
     case 'H':
       state.histogram_enabled = !state.histogram_enabled;
@@ -634,6 +760,18 @@ bool handleKey(const int key, ProcessingState& state) {
 
       if (!state.histogram_enabled) {
         photo_booth::hidePlot(kHistogramWindowName);
+      }
+      break;
+
+    case 'l':
+    case 'L':
+      state.log_polar_enabled = !state.log_polar_enabled;
+
+      std::cout << "Log-polar view: "
+                << (state.log_polar_enabled ? "ON" : "OFF") << '\n';
+
+      if (!state.log_polar_enabled) {
+        cv::destroyWindow(kLogPolarWindowName);
       }
       break;
 
@@ -806,6 +944,16 @@ int main(int argc, char* argv[]) {
         // time the display is enabled.
         //
         histogram_update_counter = kHistogramUpdateInterval - 1;
+      }
+
+      //
+      // Show the log polar view in its own window, if it's on. 
+      // It doesn't change the main image or what gets saved.
+      //
+      if (processing_state.log_polar_enabled) {
+        cv::imshow(kLogPolarWindowName,
+                   photo_booth::logPolarTransform(
+                       processed_frame, processing_state.interpolation));
       }
 
       //

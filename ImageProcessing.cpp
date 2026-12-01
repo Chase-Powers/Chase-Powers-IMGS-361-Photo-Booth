@@ -543,6 +543,7 @@ cv::Mat affineTransformImage(const cv::Mat& image,
 
   // Read right to left: move the center to the origin, scale, rotate,
   // then move back (plus the user's shift).
+  
   const Matrix3 forward = multiply(
       translationMatrix(center_x + shift_x, center_y + shift_y),
       multiply(rotationMatrix(rotation_degrees * kPi / 180.0),
@@ -568,6 +569,7 @@ cv::Mat perspectiveTransformImage(const cv::Mat& image, const double keystone,
   const double bottom_inset = (keystone < 0.0 ? -keystone : 0.0) * right;
 
   // Corners in the order: top-left, top-right, bottom-right, bottom-left.
+  
   const double source[4][2] = {{0, 0}, {right, 0}, {right, bottom},
                                {0, bottom}};
   const double destination[4][2] = {{top_inset, 0},
@@ -578,6 +580,88 @@ cv::Mat perspectiveTransformImage(const cv::Mat& image, const double keystone,
   const Matrix3 forward = homographyFromPoints(source, destination);
 
   return warpWithInverseMapping(image, forward, interpolation);
+}
+
+cv::Mat logPolarTransform(const cv::Mat& image,
+                          const Interpolation interpolation) {
+  validateImage(image, "logPolarTransform()");
+
+  const double center_x = (image.cols - 1) / 2.0;
+  const double center_y = (image.rows - 1) / 2.0;
+
+  // Go out as far as the image corner so the whole picture is used.
+  
+  const double max_radius =
+      std::sqrt(center_x * center_x + center_y * center_y);
+  const double log_max_radius = std::log(max_radius);
+
+  cv::Mat output(image.size(), image.type());
+
+  for (int row = 0; row < image.rows; ++row) {
+    
+    // Each row is one angle around the center.
+    
+    const double angle = 2.0 * kPi * row / image.rows;
+
+    for (int column = 0; column < image.cols; ++column) {
+      
+      const double radius =
+          std::exp(log_max_radius * column / (image.cols - 1));
+
+      // Find spot in the original image.
+      
+      const double x = center_x + radius * std::cos(angle);
+      const double y = center_y + radius * std::sin(angle);
+
+      cv::Vec3b& output_pixel = output.at<cv::Vec3b>(row, column);
+      output_pixel = cv::Vec3b(0, 0, 0);
+
+      if (interpolation == Interpolation::kNearest) {
+        
+        // Use the closest pixel.
+        
+        const int nearest_x = static_cast<int>(x + 0.5);
+        const int nearest_y = static_cast<int>(y + 0.5);
+
+        if (nearest_x < 0 || nearest_x >= image.cols || nearest_y < 0 ||
+            nearest_y >= image.rows) {
+          continue;
+        }
+
+        output_pixel = image.at<cv::Vec3b>(nearest_y, nearest_x);
+      } else {
+        if (x < 0.0 || x > image.cols - 1 || y < 0.0 || y > image.rows - 1) {
+          continue;
+        }
+
+        // Blend the 4 closest pixels.
+        
+        const int x0 = static_cast<int>(x);
+        const int y0 = static_cast<int>(y);
+        const int x1 = (x0 + 1 < image.cols) ? x0 + 1 : x0;
+        const int y1 = (y0 + 1 < image.rows) ? y0 + 1 : y0;
+
+        const double alpha = x - x0;
+        const double beta = y - y0;
+
+        const cv::Vec3b& f00 = image.at<cv::Vec3b>(y0, x0);
+        const cv::Vec3b& f10 = image.at<cv::Vec3b>(y0, x1);
+        const cv::Vec3b& f01 = image.at<cv::Vec3b>(y1, x0);
+        const cv::Vec3b& f11 = image.at<cv::Vec3b>(y1, x1);
+
+        for (int channel = 0; channel < 3; ++channel) {
+          const double value = (1.0 - alpha) * (1.0 - beta) * f00[channel] +
+                               alpha * (1.0 - beta) * f10[channel] +
+                               (1.0 - alpha) * beta * f01[channel] +
+                               alpha * beta * f11[channel];
+
+          output_pixel[channel] = clampToByte(static_cast<int>(value + 0.5));
+        }
+      }
+    }
+  }
+
+  return output;
 }
 
 cv::Mat presetKernel(const SpatialFilterPreset preset) {
@@ -632,6 +716,7 @@ cv::Mat presetKernel(const SpatialFilterPreset preset) {
   }
 
   // Blurs are written as whole numbers above; scale them to sum to 1.
+ 
   return normalizeKernel(kernel);
 }
 
@@ -679,6 +764,7 @@ cv::Mat spatialFilter(const cv::Mat& image, const cv::Mat& kernel) {
       double sum[3] = {0.0, 0.0, 0.0};
 
       // Convolution: g(row, col) = sum of h(i, j) * f(row - i, col - j).
+      
       for (int i = -radius; i <= radius; ++i) {
         const int source_row = clampIndex(row - i, 0, image.rows - 1);
         const auto* source = image.ptr<cv::Vec3b>(source_row);
@@ -721,6 +807,7 @@ cv::Mat frequencyFilter(const cv::Mat& image, const FrequencyFilterType type,
 
   // The transfer function only depends on the settings and image size, so
   // keep the last one instead of rebuilding it every frame.
+  
   static cv::Mat cached_filter;
   static int cached_rows = 0;
   static int cached_columns = 0;
@@ -744,6 +831,7 @@ cv::Mat frequencyFilter(const cv::Mat& image, const FrequencyFilterType type,
   }
 
   // Convert to luminance (gray) with the usual weights.
+  
   cv::Mat gray(image.size(), CV_32F);
 
   for (int row = 0; row < image.rows; ++row) {
@@ -757,11 +845,13 @@ cv::Mat frequencyFilter(const cv::Mat& image, const FrequencyFilterType type,
     }
   }
 
-  // Forward Fourier transform (library call; the filtering is ours).
+  // Forward Fourier transform.
+  
   cv::Mat spectrum;
   cv::dft(gray, spectrum, cv::DFT_COMPLEX_OUTPUT);
 
   // Multiply real and imaginary parts by H(u, v).
+  
   for (int row = 0; row < spectrum.rows; ++row) {
     auto* spectrum_row = spectrum.ptr<cv::Vec2f>(row);
     const float* filter_row = cached_filter.ptr<float>(row);
@@ -773,6 +863,7 @@ cv::Mat frequencyFilter(const cv::Mat& image, const FrequencyFilterType type,
   }
 
   // Inverse transform back to an image.
+  
   cv::Mat filtered;
   cv::dft(spectrum, filtered,
           cv::DFT_INVERSE | cv::DFT_REAL_OUTPUT | cv::DFT_SCALE);
@@ -788,6 +879,363 @@ cv::Mat frequencyFilter(const cv::Mat& image, const FrequencyFilterType type,
           clampToByte(static_cast<int>(filtered_row[column] + 0.5f));
 
       output_row[column] = cv::Vec3b(value, value, value);
+    }
+  }
+
+  return output;
+}
+
+
+// Week 14
+
+namespace {
+
+// The ring of 16 pixels FAST 9 checks, going around in order.
+// Each one is {how far right, how far down} from the middle pixel.
+
+const int kFastCircle[16][2] = {
+    {0, -3}, {1, -3},  {2, -2},  {3, -1}, {3, 0},  {3, 1},  {2, 2},  {1, 3},
+    {0, 3},  {-1, 3}, {-2, 2}, {-3, 1}, {-3, 0}, {-3, -1}, {-2, -2}, {-1, -3}};
+
+// How many ring pixels in a row it takes to be a corner.
+
+const int kFastArcLength = 9;
+
+// The color classes, written as B, G, R. Each pixel gets painted the color of the class it lands in.
+
+const int kNumberOfClasses = 7;
+const double kClassMeans[kNumberOfClasses][3] = {
+    {20, 20, 20},     // black
+    {235, 235, 235},  // white
+    {40, 40, 200},    // red
+    {50, 170, 50},    // green
+    {200, 80, 30},    // blue
+    {40, 200, 220},   // yellow
+    {120, 150, 210},  // skin tone
+};
+
+// Turns a color image into a grayscale image.
+
+cv::Mat luminanceImage(const cv::Mat& image) {
+  cv::Mat gray(image.size(), CV_32F);
+
+  for (int row = 0; row < image.rows; ++row) {
+    for (int column = 0; column < image.cols; ++column) {
+      const cv::Vec3b pixel = image.at<cv::Vec3b>(row, column);
+
+      gray.at<float>(row, column) = static_cast<float>(
+          0.114 * pixel[0] + 0.587 * pixel[1] + 0.299 * pixel[2]);
+    }
+  }
+
+  return gray;
+}
+
+// Draws a circle on each strong corner. 
+// A pixel only gets a circle if none of its neighbors is stronger. 
+// You get one circle per corner instead of a big clump.
+
+cv::Mat drawCorners(const cv::Mat& image, const cv::Mat& score,
+                    const float min_score, const cv::Scalar& color) {
+  cv::Mat output = image.clone();
+
+  for (int row = 1; row < image.rows - 1; ++row) {
+    for (int column = 1; column < image.cols - 1; ++column) {
+      const float value = score.at<float>(row, column);
+
+      if (value <= 0.0f || value < min_score) {
+        continue;
+      }
+
+      bool is_biggest = true;
+
+      for (int i = -1; i <= 1; ++i) {
+        for (int j = -1; j <= 1; ++j) {
+          if (score.at<float>(row + i, column + j) > value) {
+            is_biggest = false;
+          }
+        }
+      }
+
+      if (is_biggest) {
+        cv::circle(output, cv::Point(column, row), 4, color, 1, cv::LINE_AA);
+      }
+    }
+  }
+
+  return output;
+}
+
+}  // namespace
+
+cv::Mat harrisCorners(const cv::Mat& image, const double threshold,
+                      const double k) {
+  validateImage(image, "harrisCorners()");
+
+  if (threshold <= 0.0 || threshold >= 1.0) {
+    throw std::invalid_argument(
+        "harrisCorners(): threshold must be between 0 and 1");
+  }
+
+  const cv::Mat gray = luminanceImage(image);
+
+  const int rows = image.rows;
+  const int columns = image.cols;
+
+  // find how much the brightness changes at each pixel.
+  
+  cv::Mat ixx(rows, columns, CV_32F);
+  cv::Mat iyy(rows, columns, CV_32F);
+  cv::Mat ixy(rows, columns, CV_32F);
+
+  for (int row = 0; row < rows; ++row) {
+    const int up = clampIndex(row - 1, 0, rows - 1);
+    const int down = clampIndex(row + 1, 0, rows - 1);
+
+    for (int column = 0; column < columns; ++column) {
+      const int left = clampIndex(column - 1, 0, columns - 1);
+      const int right = clampIndex(column + 1, 0, columns - 1);
+
+      // right side minus left side.
+      
+      const float gx = (gray.at<float>(up, right) +
+                        2.0f * gray.at<float>(row, right) +
+                        gray.at<float>(down, right)) -
+                       (gray.at<float>(up, left) +
+                        2.0f * gray.at<float>(row, left) +
+                        gray.at<float>(down, left));
+
+      // bottom side minus top side.
+      const float gy = (gray.at<float>(down, left) +
+                        2.0f * gray.at<float>(down, column) +
+                        gray.at<float>(down, right)) -
+                       (gray.at<float>(up, left) +
+                        2.0f * gray.at<float>(up, column) +
+                        gray.at<float>(up, right));
+
+      ixx.at<float>(row, column) = gx * gx;
+      iyy.at<float>(row, column) = gy * gy;
+      ixy.at<float>(row, column) = gx * gy;
+    }
+  }
+
+  // add up the changes around each pixel and give it a corner score. 
+  // big score = corner.
+  
+  cv::Mat response(rows, columns, CV_32F);
+  float max_response = 0.0f;
+
+  for (int row = 0; row < rows; ++row) {
+    for (int column = 0; column < columns; ++column) {
+      double sxx = 0.0;
+      double syy = 0.0;
+      double sxy = 0.0;
+
+      for (int i = -1; i <= 1; ++i) {
+        for (int j = -1; j <= 1; ++j) {
+          const int r = clampIndex(row + i, 0, rows - 1);
+          const int c = clampIndex(column + j, 0, columns - 1);
+          const double weight = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0);
+
+          sxx += weight * ixx.at<float>(r, c);
+          syy += weight * iyy.at<float>(r, c);
+          sxy += weight * ixy.at<float>(r, c);
+        }
+      }
+
+      const double determinant = sxx * syy - sxy * sxy;
+      const double trace = sxx + syy;
+      const float r_value =
+          static_cast<float>(determinant - k * trace * trace);
+
+      response.at<float>(row, column) = r_value;
+
+      if (r_value > max_response) {
+        max_response = r_value;
+      }
+    }
+  }
+
+  // keep only the strong corners and mark them in red.
+  
+  const float min_score = static_cast<float>(threshold) * max_response;
+
+  return drawCorners(image, response, min_score, cv::Scalar(0, 0, 255));
+}
+
+cv::Mat fastCorners(const cv::Mat& image, const int threshold) {
+  validateImage(image, "fastCorners()");
+
+  if (threshold < 1 || threshold > 255) {
+    throw std::invalid_argument(
+        "fastCorners(): threshold must be between 1 and 255");
+  }
+
+  const cv::Mat gray = luminanceImage(image);
+
+  cv::Mat score = cv::Mat::zeros(image.size(), CV_32F);
+
+  // skip outer 3 pixels so the ring never goes off the image.
+  
+  for (int row = 3; row < image.rows - 3; ++row) {
+    for (int column = 3; column < image.cols - 3; ++column) {
+      const float center = gray.at<float>(row, column);
+      const float brighter = center + threshold;
+      const float darker = center - threshold;
+
+      // mark each ring pixel.
+      // 1 = brighter, -1 = darker, 0 = about the same.
+      
+      int state[16];
+
+      for (int n = 0; n < 16; ++n) {
+        const float value = gray.at<float>(row + kFastCircle[n][1],
+                                           column + kFastCircle[n][0]);
+
+        if (value > brighter) {
+          state[n] = 1;
+        } else if (value < darker) {
+          state[n] = -1;
+        } else {
+          state[n] = 0;
+        }
+      }
+
+      // look at just the top, right, bottom, and left pixels to double check.
+      // a real corner has at least 2 of them matching, so if not, skip this pixel early.
+      
+      int compass_brighter = 0;
+      int compass_darker = 0;
+
+      for (int n = 0; n < 16; n += 4) {
+        if (state[n] == 1) {
+          ++compass_brighter;
+        } else if (state[n] == -1) {
+          ++compass_darker;
+        }
+      }
+
+      if (compass_brighter < 2 && compass_darker < 2) {
+        continue;
+      }
+
+      bool is_corner = false;
+      int run_length = 0;
+      int run_state = 0;
+
+      for (int n = 0; n < 16 + kFastArcLength - 1; ++n) {
+        const int current = state[n % 16];
+
+        if (current != 0 && current == run_state) {
+          ++run_length;
+        } else {
+          run_state = current;
+          run_length = (current != 0) ? 1 : 0;
+        }
+
+        if (run_length >= kFastArcLength) {
+          is_corner = true;
+          break;
+        }
+      }
+
+      if (!is_corner) {
+        continue;
+      }
+
+      // how much brighter/darker the ring is.
+      
+      float strength = 0.0f;
+
+      for (int n = 0; n < 16; ++n) {
+        const float value = gray.at<float>(row + kFastCircle[n][1],
+                                           column + kFastCircle[n][0]);
+        const float difference = std::abs(value - center) - threshold;
+
+        if (difference > 0.0f) {
+          strength += difference;
+        }
+      }
+
+      score.at<float>(row, column) = strength;
+    }
+  }
+
+  // mark every pixel that passed in green.
+  
+  return drawCorners(image, score, 0.0f, cv::Scalar(0, 255, 0));
+}
+
+cv::Mat classifyPixels(const cv::Mat& image, const ClassifierType type) {
+  validateImage(image, "classifyPixels()");
+
+  // length of each class color (needed for the cosine classifier).
+  
+  double class_length[kNumberOfClasses];
+
+  for (int n = 0; n < kNumberOfClasses; ++n) {
+    class_length[n] = std::sqrt(kClassMeans[n][0] * kClassMeans[n][0] +
+                                kClassMeans[n][1] * kClassMeans[n][1] +
+                                kClassMeans[n][2] * kClassMeans[n][2]);
+  }
+
+  cv::Mat output(image.size(), image.type());
+
+  for (int row = 0; row < image.rows; ++row) {
+    for (int column = 0; column < image.cols; ++column) {
+      const cv::Vec3b pixel = image.at<cv::Vec3b>(row, column);
+
+      const double b = pixel[0];
+      const double g = pixel[1];
+      const double r = pixel[2];
+
+      const double pixel_length = std::sqrt(b * b + g * g + r * r);
+
+      int best_class = 0;
+      double best_value = 0.0;
+
+      for (int n = 0; n < kNumberOfClasses; ++n) {
+        double value = 0.0;
+
+        if (type == ClassifierType::kMinimumDistance) {
+          
+          // how far apart the two colors are.
+          
+          const double db = b - kClassMeans[n][0];
+          const double dg = g - kClassMeans[n][1];
+          const double dr = r - kClassMeans[n][2];
+
+          value = std::sqrt(db * db + dg * dg + dr * dr);
+
+          if (n == 0 || value < best_value) {
+            best_value = value;
+            best_class = n;
+          }
+        } else {
+          
+          // how much the two colors point the same way. 
+          // a pure black pixel can't be compared so leave it as class 0.
+          
+          if (pixel_length == 0.0) {
+            break;
+          }
+
+          const double dot = b * kClassMeans[n][0] + g * kClassMeans[n][1] +
+                             r * kClassMeans[n][2];
+
+          value = dot / (pixel_length * class_length[n]);
+
+          if (n == 0 || value > best_value) {
+            best_value = value;
+            best_class = n;
+          }
+        }
+      }
+
+      output.at<cv::Vec3b>(row, column) =
+          cv::Vec3b(static_cast<uchar>(kClassMeans[best_class][0]),
+                    static_cast<uchar>(kClassMeans[best_class][1]),
+                    static_cast<uchar>(kClassMeans[best_class][2]));
     }
   }
 

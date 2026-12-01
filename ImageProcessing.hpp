@@ -118,6 +118,15 @@ cv::Mat affineTransformImage(const cv::Mat& image, double rotation_degrees,
 cv::Mat perspectiveTransformImage(const cv::Mat& image, double keystone,
                                   Interpolation interpolation);
 
+
+/**
+ * @brief Unwraps the image around its center into a log polar view.
+ *
+ * Tilting the camera slides the view up/down, and zooming slides it left/right.
+ * 
+ */
+cv::Mat logPolarTransform(const cv::Mat& image, Interpolation interpolation);
+
 /**
  * The built-in spatial filter kernels.
  */
@@ -173,5 +182,44 @@ enum class FrequencyFilterShape { kIdeal, kButterworth, kGaussian };
 cv::Mat frequencyFilter(const cv::Mat& image, FrequencyFilterType type,
                         FrequencyFilterShape shape, double cutoff,
                         int order = 2);
+
+/**
+ * @brief Finds corners with the Harris method and draws a red circle on each one.
+ *
+ * Finds how much the brightness changes left/right and up/down around each pixel. 
+ * If it changes a lot in both directions, the pixel is a corner. 
+ * Only the strongest corners are kept, and only one per spot.
+ *
+ * @param threshold How strong a corner has to be compared to the
+ *                  strongest one in the frame.
+ * @param k         Harris tuning number.
+ *
+ * @throws std::invalid_argument if `threshold` is not between 0 and 1.
+ */
+cv::Mat harrisCorners(const cv::Mat& image, double threshold, double k = 0.04);
+
+/**
+ * @brief Finds corners with the FAST method and draws a green circle on each one.
+ *
+ * Looks at a ring of 16 pixels around each pixel. If 9 of them in a row
+ * are all much brighter or all much darker than the middle pixel, the
+ * middle pixel is a corner.
+ *
+ * @param threshold How much brighter or darker.
+ *
+ * @throws std::invalid_argument if `threshold` is not between 1 and 255.
+ */
+cv::Mat fastCorners(const cv::Mat& image, int threshold);
+
+enum class ClassifierType { kMinimumDistance, kCosine };
+
+/**
+ * @brief Sorts every pixel into a color class and paints it that class's color.
+ *
+ * kMinimumDistance picks the class color that is closest to the pixel.
+ * kCosine picks the class color that points the same way as the pixel.
+ * it ignores how bright or dark the pixel is.
+ */
+cv::Mat classifyPixels(const cv::Mat& image, ClassifierType type);
 
 }  // namespace photo_booth
