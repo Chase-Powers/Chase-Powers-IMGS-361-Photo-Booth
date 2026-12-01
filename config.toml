@@ -1,6 +1,6 @@
 [camera]
 # OpenCV camera device index.
-device = 0
+device = 19
 
 # Requested image dimensions and frame rate.
 # A value of 0 asks OpenCV to use the camera/backend default.
@@ -31,4 +31,4 @@ warmup_frames = 10
 
 [processing]
 # Baseline example operation: swap the blue and red channels on every frame.
-channel_swap_enabled = true
+channel_swap_enabled = false
